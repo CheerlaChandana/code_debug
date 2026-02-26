@@ -1,0 +1,137 @@
+"""
+Docker configuration for Financial Document Analyzer
+"""
+
+version: '3.8'
+
+services:
+  # Redis service for Celery broker
+  redis:
+    image: redis:7-alpine
+    container_name: financial_analyzer_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - financial_analyzer_network
+
+  # PostgreSQL database
+  db:
+    image: postgres:15-alpine
+    container_name: financial_analyzer_db
+    environment:
+      POSTGRES_USER: financial_user
+      POSTGRES_PASSWORD: financial_password
+      POSTGRES_DB: financial_analyzer
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U financial_user"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - financial_analyzer_network
+
+  # FastAPI main application
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: financial_analyzer_api
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://financial_user:financial_password@db:5432/financial_analyzer
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      ENVIRONMENT: production
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    volumes:
+      - ./:/app
+      - ./data:/app/data
+    networks:
+      - financial_analyzer_network
+
+  # Celery worker
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: financial_analyzer_worker
+    command: celery -A celery_app worker --loglevel=info --concurrency=4
+    environment:
+      DATABASE_URL: postgresql://financial_user:financial_password@db:5432/financial_analyzer
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      ENVIRONMENT: production
+    depends_on:
+      - redis
+      - db
+    volumes:
+      - ./:/app
+      - ./data:/app/data
+    networks:
+      - financial_analyzer_network
+
+  # Celery Beat scheduler
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: financial_analyzer_beat
+    command: celery -A celery_app beat --loglevel=info
+    environment:
+      DATABASE_URL: postgresql://financial_user:financial_password@db:5432/financial_analyzer
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      ENVIRONMENT: production
+    depends_on:
+      - redis
+      - db
+    volumes:
+      - ./:/app
+    networks:
+      - financial_analyzer_network
+
+  # Flower monitoring tool
+  flower:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: financial_analyzer_flower
+    command: celery -A celery_app flower --port=5555
+    ports:
+      - "5555:5555"
+    environment:
+      DATABASE_URL: postgresql://financial_user:financial_password@db:5432/financial_analyzer
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      ENVIRONMENT: production
+    depends_on:
+      - redis
+      - worker
+    networks:
+      - financial_analyzer_network
+
+volumes:
+  redis_data:
+  postgres_data:
+
+networks:
+  financial_analyzer_network:
+    driver: bridge
